@@ -57,8 +57,7 @@ impl Render for GitBranchStatus {
         };
 
         git_panel
-            .read(cx)
-            .render_remote_button(cx)
+            .update(cx, |git_panel, cx| git_panel.render_remote_button_for_status_bar(cx))
             .unwrap_or_else(|| gpui::div().into_any_element())
     }
 }
