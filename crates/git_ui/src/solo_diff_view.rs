@@ -19,7 +19,7 @@ use gpui::{
     Focusable, HighlightStyle, IntoElement, Render, Subscription, Task, WeakEntity, Window,
 };
 use language::{Buffer, HighlightedText, Point};
-use multi_buffer::MultiBuffer;
+use multi_buffer::{MultiBuffer, PathKey};
 use project::{
     Project, ProjectPath,
     git_store::{
@@ -267,14 +267,17 @@ impl SoloDiffView {
     }
 
     fn build_multibuffer(
-        worktree_buffer: Entity<Buffer>,
-        _display_buffer: Entity<Buffer>,
+        _worktree_buffer: Entity<Buffer>,
+        display_buffer: Entity<Buffer>,
         diff: Entity<buffer_diff::BufferDiff>,
         _showing_full_file: bool,
         cx: &mut Context<MultiBuffer>,
     ) -> MultiBuffer {
-        // 使用 singleton 模式以获得完整的导航体验
-        let mut multibuffer = MultiBuffer::singleton(worktree_buffer.clone(), cx);
+        // 使用 singleton 模式以获得完整的导航体验。
+        // 使用 display_buffer 作为内容：对于暂存（Staged）diff，它是索引缓冲
+        // （index buffer），能正确显示暂存区内容；对于 Head/Index diff，它与
+        // worktree buffer 相同。
+        let mut multibuffer = MultiBuffer::singleton(display_buffer.clone(), cx);
         multibuffer.add_diff(diff, cx);
         multibuffer.set_all_diff_hunks_expanded(cx);
         multibuffer
@@ -472,14 +475,22 @@ impl SoloDiffView {
         let diff = loaded_diff_buffer.diff.clone();
         let renderer = Self::diff_hunk_renderer_for_diff_base(&diff_base);
         let is_read_only = diff_base == DiffBase::Staged;
+        let display_buffer = loaded_diff_buffer.display_buffer.clone();
+        let display_buffer_max_point = display_buffer.read(cx).max_point();
 
         self.editor.update(cx, |editor, cx| {
-            // 使用 singleton 模式后，切换 diff base 只需替换 diff，无需重建片段
-            editor.rhs_editor().update(cx, |editor, cx| {
-                editor.buffer().update(cx, |multibuffer, cx| {
-                    multibuffer.add_diff(diff.clone(), cx);
-                });
-            });
+            // 使用 singleton 模式后，切换 diff base 只需替换 diff，无需重建片段。
+            // 但暂存（Staged）diff 的 display_buffer 是索引缓冲（index buffer），
+            // 与 Head/Index 的 worktree buffer 不同，因此需要替换 singleton 的 buffer。
+            // 通过 SplittableEditor::update_excerpts_for_path 替换，它会同步 LHS。
+            editor.update_excerpts_for_path(
+                PathKey::sorted(0),
+                display_buffer,
+                [Point::zero()..display_buffer_max_point],
+                0,
+                diff,
+                cx,
+            );
             editor.set_diff_hunk_renderer(Some(renderer), cx);
             editor.rhs_editor().update(cx, |editor, cx| {
                 let snapshot = editor.snapshot(window, cx);
@@ -971,7 +982,7 @@ mod tests {
     use multi_buffer::MultiBufferRow;
 
     #[gpui::test]
-    fn test_changes_only_multibuffer_has_one_buffer_and_expand_controls(cx: &mut TestAppContext) {
+    fn test_singleton_multibuffer_has_one_buffer_and_no_expand_controls(cx: &mut TestAppContext) {
         let base_text = (0..20)
             .map(|line| format!("line {line}"))
             .collect::<Vec<_>>()
@@ -1000,9 +1011,9 @@ mod tests {
                 )
             });
 
-        assert!(!is_singleton);
+        assert!(is_singleton);
         assert_eq!(buffer_count, 1);
-        assert!(has_expand_controls);
+        assert!(!has_expand_controls);
     }
 
     fn init_test(cx: &mut TestAppContext) {
